@@ -1,0 +1,1 @@
+"""Service modules for RAG pipeline (embed client, Qdrant store, file parser, LLM agent)."""
