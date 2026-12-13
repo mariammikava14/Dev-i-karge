@@ -1,0 +1,10 @@
+# For Windows + NVIDIA GPU, install CUDA PyTorch first:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu126
+# Then install these requirements:
+#   pip install -r requirements.txt
+
+fastapi>=0.115.0
+uvicorn>=0.32.0
+sentence-transformers>=3.0.0
+python-dotenv>=1.0.0
+
