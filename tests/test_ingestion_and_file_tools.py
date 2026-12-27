@@ -73,6 +73,36 @@ class TestExtractorAndChunker(unittest.TestCase):
         self.assertIn("კურსის სილაბუსი", combined)
         self.assertIn("ეტაპი 2 | 8", combined)
 
+    def test_extract_docx_sdt_content_controls_and_skip_deleted(self) -> None:
+        from docx.oxml import parse_xml
+
+        doc = DocxDocument()
+        p = doc.add_paragraph()
+        p._p.append(
+            parse_xml(
+                '<w:sdt xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "  <w:sdtContent>"
+                "    <w:r><w:t>ეტაპი 2 — მინიმუმ 3 tool და შეცდომებთან გამკლავება</w:t></w:r>"
+                "  </w:sdtContent>"
+                "</w:sdt>"
+            )
+        )
+        p._p.append(
+            parse_xml(
+                '<w:del xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "  <w:r><w:delText>DELETED_SHOULD_NOT_APPEAR</w:delText></w:r>"
+                "</w:del>"
+            )
+        )
+        buf = io.BytesIO()
+        doc.save(buf)
+
+        result = extract_text(buf.getvalue(), "AI___.docx")
+        self.assertTrue(result.supported)
+        self.assertTrue(result.has_text)
+        self.assertIn("ეტაპი 2 — მინიმუმ 3 tool", result.segments[0].text)
+        self.assertNotIn("DELETED_SHOULD_NOT_APPEAR", result.segments[0].text)
+
     def test_extract_pptx_slides_and_notes(self) -> None:
         prs = Presentation()
         slide1 = prs.slides.add_slide(prs.slide_layouts[1])

@@ -5,12 +5,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from docx import Document as DocxDocument
-from docx.oxml.table import CT_Tbl
-from docx.oxml.text.paragraph import CT_P
-from docx.table import Table
-from docx.text.paragraph import Paragraph
 from pptx import Presentation
 from pypdf import PdfReader
+
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+_DOCX_SKIP_TAGS: frozenset[str] = frozenset(
+    {
+        f"{_W_NS}del",
+        f"{_W_NS}delText",
+        f"{_W_NS}instrText",
+        f"{_W_NS}fldData",
+        _MC_FALLBACK,
+    }
+)
 
 TEXT_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -155,26 +163,88 @@ def _extract_pdf(data: bytes) -> ExtractionResult:
     return ExtractionResult(segments=segments, file_ext="pdf", supported=True)
 
 
+def _extract_docx_paragraph_xml(p_elem) -> str:
+    """Extract visible text from a <w:p> node including <w:sdt>, hyperlinks, <w:ins>, and text boxes."""
+    chunks: list[str] = []
+
+    def _walk(node) -> None:
+        tag = node.tag
+        if tag in _DOCX_SKIP_TAGS:
+            return
+        if tag == f"{_W_NS}t":
+            if node.text:
+                chunks.append(node.text)
+            return
+        if tag == f"{_W_NS}tab":
+            chunks.append("\t")
+            return
+        if tag in (f"{_W_NS}br", f"{_W_NS}cr"):
+            chunks.append("\n")
+            return
+        if tag == f"{_W_NS}p" and node is not p_elem:
+            nested = _extract_docx_paragraph_xml(node)
+            if nested:
+                chunks.append("\n" + nested + "\n")
+            return
+        for child in node:
+            _walk(child)
+
+    _walk(p_elem)
+    return "".join(chunks).strip()
+
+
+def _extract_docx_table_xml(tbl_elem) -> str:
+    lines: list[str] = []
+    for tr in tbl_elem.findall(f"./{_W_NS}tr"):
+        cells: list[str] = []
+        for tc in tr.findall(f"./{_W_NS}tc"):
+            cell_parts: list[str] = []
+            _collect_docx_blocks(tc, cell_parts)
+            cell_text = " ".join(part.replace("\n", " ") for part in cell_parts if part).strip()
+            cells.append(cell_text)
+        if any(cells):
+            lines.append(" | ".join(cells))
+    return "\n".join(lines)
+
+
+def _collect_docx_blocks(container, out_parts: list[str]) -> None:
+    for child in container:
+        tag = child.tag
+        if tag in _DOCX_SKIP_TAGS:
+            continue
+        if tag == f"{_W_NS}p":
+            text = _extract_docx_paragraph_xml(child)
+            if text:
+                out_parts.append(text)
+        elif tag == f"{_W_NS}tbl":
+            table_text = _extract_docx_table_xml(child)
+            if table_text:
+                out_parts.append(table_text)
+        elif tag == f"{_W_NS}sdt":
+            sdt_content = child.find(f"./{_W_NS}sdtContent")
+            if sdt_content is not None:
+                _collect_docx_blocks(sdt_content, out_parts)
+
+
 def _extract_docx(data: bytes) -> ExtractionResult:
     doc = DocxDocument(io.BytesIO(data))
     parts: list[str] = []
 
-    body = doc.element.body
-    for child in body.iterchildren():
-        if isinstance(child, CT_P):
-            para = Paragraph(child, doc)
-            text = para.text.strip()
-            if text:
-                parts.append(text)
-        elif isinstance(child, CT_Tbl):
-            table = Table(child, doc)
-            table_lines: list[str] = []
-            for row in table.rows:
-                cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
-                if any(cells):
-                    table_lines.append(" | ".join(cells))
-            if table_lines:
-                parts.append("\n".join(table_lines))
+    if doc.element.body is not None:
+        _collect_docx_blocks(doc.element.body, parts)
+
+    # Also capture non-empty header/footer text if present (deduplicated)
+    seen_hf: set[str] = set()
+    for section in doc.sections:
+        for hf in (section.header, section.footer):
+            if hf is None or hf.is_linked_to_previous:
+                continue
+            hf_parts: list[str] = []
+            _collect_docx_blocks(hf._element, hf_parts)
+            hf_text = "\n".join(hf_parts).strip()
+            if hf_text and hf_text not in seen_hf:
+                seen_hf.add(hf_text)
+                parts.append(hf_text)
 
     full_text = "\n\n".join(parts).strip()
     if not full_text:
